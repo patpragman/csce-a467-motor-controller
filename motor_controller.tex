@@ -299,12 +299,13 @@ Additionally, you'll need various jumpers, alligator clips, a 12V DC power sourc
 \clearpage
 \section*{What each part does (in plain-English for the CS people like me who start sweating when we see a schematic)}
 \begin{itemize}[leftmargin=*, itemsep=0.35em]
-  \item \textbf{\RefMotor (\NameMotor):} A DC motor is an inductive load. It draws current that can change quickly when switched, and that inductance is why we need \RefDiode.
-  \item \textbf{\RefSwitch (\NameSwitch):} A MOSFET is a voltage-controlled switch. The MCU drives the \NodeGate. When the \NodeGate is high enough, current flows from \NodeDrain to \NodeSource and the motor runs. “Logic-level” means it turns on well with \SI{3.3}{V} gate drive.
-  \item \textbf{\RefDiode (\NameDiode):} When you turn current off through an inductor, it tries to keep current flowing by generating a voltage spike. \RefDiode provides a safe recirculation path so that spike doesn’t kill \RefSwitch or the MCU.
-  \item \textbf{\RefGateRes (\NameGateRes):} The MOSFET gate behaves like a small capacitor. \RefGateRes limits instantaneous gate charge current and helps reduce ringing and EMI.
-  \item \textbf{\RefPulldown (\NamePulldown):} Ensures the MOSFET gate is held low (OFF) during reset or if the PWM wire is disconnected. Without it, the motor can turn on “randomly”.
-  \item \textbf{\RefMotorConn/\RefMCUConn (Connectors):} \RefMotorConn is motor power. \RefMCUConn is control. The critical rule: \textbf{tie grounds together}.
+\item \textbf{\RefMotor (\NameMotor):} This is what we're trying to spin!  It's a small 12V motor.  A DC motor is an inductive load. It draws current that can change quickly when switched, and that inductance is why we need \RefDiode so that the current knows which way to flow when we shut it down.
+  
+  \item \textbf{\RefSwitch (\NameSwitch):} A MOSFET is a voltage-controlled switch, it is a logic-level type MOSFET. The MCU drives the \NodeGate. When the \NodeGate is high enough, current flows from  \NodeDrain  to \NodeSource  and the motor runs. “Logic-level” means it turns on well with \SI{3.3}{V} gate drive.
+  \item \textbf{\RefDiode (\NameDiode):} When you turn current off through an inductor, it tries to keep current flowing by generating a voltage spike. \RefDiode provides a safe recirculation path so that spike doesn’t kill  \RefSwitch  or the MCU.
+  \item \textbf{\RefGateRes (\NameGateRes):} The MOSFET gate behaves like a small capacitor and during switching also acts as a short for a very short period of time when switching.  \RefGateRes  limits instantaneous gate charge current and helps reduce ringing and electromagnetic interference.
+  \item \textbf{\RefPulldown (\NamePulldown):} Ensures the MOSFET gate is held low (OFF) during reset or if the PWM wire is disconnected. Without it, the motor can turn on “randomly” because the pin would be floating.
+  \item \textbf{\RefMotorConn/\RefMCUConn (Connectors):}  \RefMotorConn  is motor power.  \RefMCUConn  is control. The critical rule: \textbf{tie grounds together}.
 \end{itemize}
 
 
