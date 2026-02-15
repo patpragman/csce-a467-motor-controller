@@ -1,0 +1,585 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\usepackage{amsmath} % robust math
+\usepackage{siunitx}
+\usepackage{booktabs}
+\usepackage[american,siunitx]{circuitikz}
+\usetikzlibrary{calc,positioning}
+\usepackage{setspace}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref} % avoids red/colored link boxes in PDF viewers
+\usepackage{enumitem}
+
+% --- Readability / spacing ---
+\setstretch{1.12}
+\setlength{\parskip}{0.55em}
+\setlength{\parindent}{0pt}
+
+% --- Images ---
+\graphicspath{{images/}}
+
+% --- Safe code formatting (handles underscores without "Missing $ inserted") ---
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+
+% --- Text-safe arrows (so captions don't throw math-mode errors) ---
+\newcommand{\arr}{\ensuremath{\rightarrow}}
+\newcommand{\barr}{\ensuremath{\leftrightarrow}}
+
+% Robust image placeholder: compiles even before you add images/
+% (Only change requested: make images smaller)
+\newcommand{\labimage}[2]{%
+\begin{figure}[h]
+\centering
+\IfFileExists{images/#1}{%
+  \fbox{\includegraphics[width=0.62\linewidth]{#1}}% <-- was 0.92\linewidth
+}{%
+  \fbox{\parbox{0.62\linewidth}{\centering % <-- was 0.92\linewidth
+  \vspace{1.6cm}
+  \textbf{Image placeholder}\\
+  \code{images/#1}\\
+  (add/crop/label a photo and drop it into the repo)
+  \vspace{1.6cm}}}%
+}%
+\caption{#2}
+\end{figure}
+}
+
+% ============================================================================
+% WHY ALL THESE MACROS?
+% ----------------------------------------------------------------------------
+% This lab is for CS + EE students. EEs love designators like Q1/D1/R1. CS folks like me
+% often read that as “random serial numbers” and promptly ignore it.
+%
+% So here I define one LaTeX macro per circuit “thing” (parts, connectors, nodes,
+% values). This gives the document an API:
+%
+%   - Rename a part in ONE place (e.g. “Q1” -> “Power Switch”, “MOSFET” -> “Switch Transistor”)
+%   - Keep schematic, BOM, and explanations consistent auto-magically
+%   - Iterate on the teaching language without touching the circuit logic
+%   - Make it easy to change if a board gets replaced, etc.
+%
+% If you want friendlier nomenclature, change it here and the whole write-up
+% updates. This is intentional.
+% ============================================================================
+% --- Global label conventions ---
+\newcommand{\GNDLabel}{GND}
+
+% --- Supply naming (EDIT THESE TWO LINES MOST OF THE TIME) ---
+\newcommand{\MotorSupplyLabel}{12V Source}
+\newcommand{\MotorSupplyVar}{\ensuremath{V_{\mathrm{MOTOR}}}}
+
+% Convenience aliases (use these throughout the doc)
+\newcommand{\MotorSupplyPosLabel}{\MotorSupplyLabel}
+\newcommand{\MotorSupplyNegLabel}{\GNDLabel}
+
+% --- Reference designators ---
+\newcommand{\RefMotor}{M1}
+\newcommand{\RefSwitch}{Q1}
+\newcommand{\RefDiode}{D1}
+\newcommand{\RefGateRes}{R1}
+\newcommand{\RefPulldown}{R2}
+\newcommand{\RefMotorConn}{J1}
+\newcommand{\RefMCUConn}{J2}
+
+% --- Part models (optional: edit to match your actual parts) ---
+\newcommand{\MotorModel}{MS5N-1885-R}
+\newcommand{\MosfetModel}{IRLB8721}
+\newcommand{\DiodeModel}{1N4007}
+
+% --- Friendly names (edit these freely) ---
+\newcommand{\MotorType}{DC Motor}
+\newcommand{\MosfetType}{MOSFET}
+\newcommand{\DiodeType}{Flyback Diode}
+
+\newcommand{\NameMotor}{\MotorType\ \MotorModel}
+\newcommand{\NameSwitch}{\MosfetType\ \MosfetModel}
+\newcommand{\NameDiode}{\DiodeType\ \DiodeModel}
+\newcommand{\NameGateRes}{Gate Resistor}
+\newcommand{\NamePulldown}{Gate Pulldown Resistor}
+
+% --- Nodes / pins ---
+\newcommand{\NodeMotorPlus}{M +}
+\newcommand{\NodeMotorMinus}{M -}
+\newcommand{\NodeGate}{Gate}
+\newcommand{\NodeDrain}{Drain}
+\newcommand{\NodeSource}{Source}
+
+% --- Values (edit here, propagates everywhere) ---
+\newcommand{\ValGateRes}{\SI{100}{\ohm}}
+\newcommand{\ValPulldown}{\SI{100}{k\ohm}}
+
+% --- Connector pin text (edit to match your board) ---
+\newcommand{\MCUPwmPinText}{PWM/GPIO (e.g., PA3)}
+
+\title{PWM DC Motor Controller Lab (STM32 + MOSFET, Bare-Metal)}
+\author{Pat Pragman - UAA}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\labimage{workbench.png}{Let's Spin a Motor with an MCU}
+
+
+\section*{What you are building}
+A simple motor controller:
+\begin{itemize}[nosep]
+  \item The motor is powered from an external supply (\MotorSupplyLabel). In equations we model it as (\MotorSupplyVar).
+  \item The microcontroller drives only the MOSFET \textbf{gate} (control input).
+  \item Speed control comes from PWM (pulse-width modulation).
+\end{itemize}
+
+\section*{Why?  Who cares about spinning a motor?}
+You’re building this because it’s the smallest project that forces you to understand the whole stack.  You have real power, real hardware, and real software—without hiding behind abstractions. A DC motor is a nasty load (inductive, noisy, current-hungry), so the “right” way to control it teaches the core patterns used everywhere in embedded systems: switching power safely with a MOSFET, protecting the circuit with a flyback diode, then finally, shaping behavior with GPIO and PWM. By the end, you won’t just have a motor that spins—you’ll know how a microcontroller pin turns into controlled mechanical work, how to debug wiring vs. firmware vs. physics, and how to build systems that don’t magically fail the moment you change one thing.
+
+\clearpage
+\section*{Safety / “keep the smoke in” rules / Sanity}
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item \textbf{DO NOT MESS WITH THINGS WHILE POWER IS CONNECTED TO THE BOARD!}  Turn off the power to the motors, and MCU before messing with jumpers, connections, etc.
+  \item \textbf{Do not try to drive a motor from an MCU pin.} The MCU drives a MOSFET gate, not the motor.  The pin doesn't push out enough power and you'll under volt the board.
+  \item \textbf{Common ground is required:} MCU \GNDLabel\ must connect to motor supply \GNDLabel.
+  \item \textbf{Flyback diode orientation matters:} cathode to \MotorSupplyPosLabel, anode to \NodeMotorMinus.
+  \item \textbf{Components can break!}  Diodes can burn out, jumpers can fail, various things can break.  If you built the circuit and it still doesn't work, and you \textit{know} it is correct, test your components.  When I first tried to do this, I (a silly CS person) troubleshot my code for a day because the diode was burnt out - the code was fine, there was a short to ground. 
+  \item \textbf{Pull-Up and Pull-Down matters, as well as MOSFET orientation, etc.}  Pay attention to the orientation of components, some of them simply do not work if they are in backwards.
+\end{enumerate}
+
+\clearpage
+\section*{Schematic}
+\vspace{0.25em}
+
+\begin{center}
+\begin{circuitikz}[american]
+\ctikzset{bipoles/length=1.60cm}
+\tikzset{every node/.style={font=\small}}
+
+% =========================
+% Layout coordinates (kept narrower so labels don't overflow)
+% Pretty cool - I used AI to help build the circuit diagram in Tikz
+% I am certain there are likely better tools that exist, but this
+% worked pretty well - I'd recommend iterating with chatGPT until
+% the circuit looks right.  I'm not sure we're at the point where you
+% could just snap a picture of the circuit and have it spit out a pretty
+% diagram, but we're quite close to that.
+% =========================
+\coordinate (J1P)     at (0,9.3);
+\coordinate (J1G)     at (0,0);
+
+\coordinate (VBUS)    at (2.2,9.3);
+\coordinate (GBUS)    at (2.2,0);
+
+\coordinate (MPLUS)   at (4.4,8.3);
+\coordinate (MMINUS)  at (4.4,5.1);   % motor negative node == MOSFET drain node
+
+\coordinate (QPOS)    at (8.0,3.0);
+\coordinate (GATEHUB) at (9.2,3.0);
+\coordinate (GATEGND) at (9.2,0);
+
+\coordinate (J2PWM)   at (11.0,3.0);
+\coordinate (J2GND)   at (11.0,0);
+
+% =========================
+% J1 connectors + buses
+% =========================
+\draw (J1P) node[ocirc]{} node[left,align=right,text width=2.6cm]{\textbf{\RefMotorConn}\\\MotorSupplyPosLabel} -- (VBUS);
+\draw (J1G) node[ocirc]{} node[left,align=right,text width=2.6cm]{\textbf{\RefMotorConn}\\\MotorSupplyNegLabel} -- (GBUS);
+
+% Ground bus
+\draw (GBUS) -- (11.0,0);
+
+% =========================
+% Motor (manual symbol, robust)
+% =========================
+% Route VBUS to motor + with right angles
+\draw (VBUS) -- (4.4,9.3) -- (MPLUS);
+
+% Motor body
+\node[draw, circle, minimum size=15mm, inner sep=0pt] (Motor) at (4.4,6.8) {\textbf{M}};
+\node[right=9mm of Motor, align=left] {\textbf{\RefMotor}\\\NameMotor};
+
+% Leads
+\draw (MPLUS) -- (Motor.north);
+\draw (Motor.south) -- (MMINUS);
+
+% Terminal labels on motor
+\node[above=2mm] at (Motor.north) {\textbf{\NodeMotorPlus}};
+\node[below=2mm] at (Motor.south) {\textbf{\NodeMotorMinus}};
+
+% =========================
+% Flyback diode across motor
+% cathode to +V, anode to M-
+% =========================
+\coordinate (Dtop) at (3.0,9.3);
+\coordinate (Dbot) at (3.0,5.1);
+
+\draw (Dtop) -- (VBUS);
+\draw (Dbot) -- (MMINUS);
+
+\draw (Dbot) to[diode] (Dtop);
+\node[left=8mm] at ($(Dbot)!0.5!(Dtop)$) {\textbf{\RefDiode} \ \NameDiode};
+
+% =========================
+% Drain net from motor M- to MOSFET drain
+% =========================
+\draw (MMINUS) -- (7.0,5.1) -- (8.0,5.1);
+
+% =========================
+% MOSFET (gate facing right)
+% =========================
+\node[nmos, xscale=-1] (Q1) at (QPOS) {};
+\node[above right=0mm and 7mm of Q1, align=left] {\textbf{\RefSwitch}\\\NameSwitch};
+
+% Drain connection
+\draw (8.0,5.1) -- (Q1.D);
+
+% Source straight to ground
+\draw (Q1.S) -- (8.0,0);
+
+% Gate node (explicit)
+\draw (Q1.G) -- (GATEHUB);
+\fill (GATEHUB) circle (1.2pt);
+
+% Terminal labels (kept left so they don't collide)
+\node[anchor=east] at ($(Q1.D)+(-0.9,0.2)$) {\textbf{\NodeDrain}};
+\node[anchor=east] at ($(Q1.G)+(-0.9,0.0)$) {\textbf{\NodeGate}};
+\node[anchor=east] at ($(Q1.S)+(-0.9,-0.2)$) {\textbf{\NodeSource}};
+
+% =========================
+% MCU connector (wrapped labels so they don't overflow)
+% =========================
+\draw (J2PWM) node[ocirc]{} node[right,align=left,text width=2.6cm]{\textbf{\RefMCUConn}\\\MCUPwmPinText};
+\draw (J2GND) node[ocirc]{} node[right,align=left,text width=2.6cm]{\textbf{\RefMCUConn}\\\GNDLabel};
+
+% =========================
+% Gate network
+% R1: series resistor, PWM -> gate
+% R2: pulldown, gate -> GND
+% =========================
+% Short stubs so the resistor symbol doesn't visually collide with the gate wire.
+\coordinate (R1L) at ($(GATEHUB)+(0.40,0)$);
+\coordinate (R1R) at ($(J2PWM)+(-0.40,0)$);
+
+% Draw R1 without an automatic label, then place a label node manually (cleaner layout).
+\draw (GATEHUB) -- (R1L) to[R] (R1R) -- (J2PWM);
+\node[above=2mm] at ($(R1L)!0.5!(R1R)$) {\textbf{\RefGateRes}~\ValGateRes};
+
+% Draw R2 without an automatic label, then place its label to the RIGHT of R2 (your request).
+\draw (GATEHUB) to[R] (GATEGND);
+\node[right=2mm] at ($(GATEHUB)!0.5!(GATEGND)$) {\textbf{\RefPulldown}~\ValPulldown};
+
+\end{circuitikz}
+\end{center}
+
+\clearpage
+\section*{Bill of Materials (BOM)}
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Ref & Part & Value / Type & Purpose \\
+\midrule
+\RefMotor & \NameMotor & Brushed DC motor & The load we are controlling \\
+\RefSwitch & \NameSwitch & Logic-level MOSFET  & Power switch (low-side) \\
+\RefDiode & \NameDiode & Flyback diode & Protects \RefSwitch/MCU from inductive kick \\
+\RefGateRes & \NameGateRes & \ValGateRes & Limits gate charge current; reduces ringing/EMI \\
+\RefPulldown & \NamePulldown & \ValPulldown & Keeps gate low at reset / if control wire floats \\
+\RefMotorConn & Motor power input & \MotorSupplyPosLabel, \MotorSupplyNegLabel & Motor power connector \\
+\RefMCUConn & MCU control input & PWM/GPIO, \GNDLabel & Control connector from MCU \\  
+\bottomrule
+\end{tabular}
+\end{center}
+
+Additionally, you'll need various jumpers, alligator clips, a 12V DC power source to drive the motor, your laptop with either Keil or the tool of your choosing to get code on the board, and the board required for the class as well as its manuals/pin out diagrams/datasheets.
+
+\clearpage
+\section*{What each part does (in plain-English for the CS people like me who start sweating when we see a schematic)}
+\begin{itemize}[leftmargin=*, itemsep=0.35em]
+  \item \textbf{\RefMotor (\NameMotor):} A DC motor is an inductive load. It draws current that can change quickly when switched, and that inductance is why we need \RefDiode.
+  \item \textbf{\RefSwitch (\NameSwitch):} A MOSFET is a voltage-controlled switch. The MCU drives the \NodeGate. When the \NodeGate is high enough, current flows from \NodeDrain to \NodeSource and the motor runs. “Logic-level” means it turns on well with \SI{3.3}{V} gate drive.
+  \item \textbf{\RefDiode (\NameDiode):} When you turn current off through an inductor, it tries to keep current flowing by generating a voltage spike. \RefDiode provides a safe recirculation path so that spike doesn’t kill \RefSwitch or the MCU.
+  \item \textbf{\RefGateRes (\NameGateRes):} The MOSFET gate behaves like a small capacitor. \RefGateRes limits instantaneous gate charge current and helps reduce ringing and EMI.
+  \item \textbf{\RefPulldown (\NamePulldown):} Ensures the MOSFET gate is held low (OFF) during reset or if the PWM wire is disconnected. Without it, the motor can turn on “randomly”.
+  \item \textbf{\RefMotorConn/\RefMCUConn (Connectors):} \RefMotorConn is motor power. \RefMCUConn is control. The critical rule: \textbf{tie grounds together}.
+\end{itemize}
+
+
+
+% ============================================================
+% PART IMAGES / IDENTIFICATION AREA
+% ============================================================
+\clearpage
+\section*{Part identification (what it looks like in real life)}
+This section is intentionally visual. The goal is to help you map:
+\begin{itemize}[nosep]
+  \item the schematic symbol (abstract),
+  \item to the physical part (a plastic package with pins),
+  \item to the actual wiring you do on a breadboard/perfboard.
+\end{itemize}
+
+\subsection*{\RefSwitch: \NameSwitch (symbol vs.\ pins)}
+\textbf{Important:} The schematic symbol shows \NodeDrain “up”, \NodeSource “down”, and \NodeGate to the side.
+That is an \emph{role-based electrical drawing}. The \emph{physical pin order} depends on the MOSFET package and part number.
+
+\textbf{Do this every time:}
+\begin{enumerate}[leftmargin=*, itemsep=0.2em]
+  \item Find the datasheet for your exact MOSFET.
+  \item Locate the package pinout drawing.
+  \item Write down which physical lead is \NodeGate/\NodeDrain/\NodeSource.
+  \item Only then, wire it into the circuit.
+\end{enumerate}
+
+\labimage{q1_mosfet_photo.png}{\RefSwitch: Physical MOSFET photo. Label the pins as they appear \emph{left-to-right} when you hold it.}
+
+\subsection*{\RefDiode: \NameDiode (stripe matters)}
+The diode’s stripe marks the \textbf{cathode}. In this circuit, the cathode goes to \MotorSupplyPosLabel.
+
+\labimage{d1_diode_photo.png}{\RefDiode: Flyback diode photo.  Note the stripe!}
+
+\subsection*{\RefGateRes\ and \RefPulldown: resistors}
+\textbf{\RefGateRes} is the small series resistor from MCU pin to the MOSFET gate.
+\textbf{\RefPulldown} keeps the gate off when the MCU pin is floating (reset / boot / unplugged).
+
+\labimage{r1_100ohm.png}{\RefGateRes: \ValGateRes resistor, note the color scheme.}
+\labimage{r2_100k.png}{\RefPulldown: \ValPulldown resistor, note the color code here too.}
+
+\subsection*{\RefMotor: motor terminals}
+\textbf{\NodeMotorPlus} goes to \MotorSupplyPosLabel.
+\textbf{\NodeMotorMinus} goes to the MOSFET drain node.
+
+\labimage{m1_motor_photo.png}{\RefMotor: Motor photo.}
+
+\subsection*{Connectors: \RefMotorConn\ and \RefMCUConn}
+\RefMotorConn is the motor power connector. \RefMCUConn is the MCU signal connector.
+The key teaching point: \textbf{grounds must be tied together.}
+
+\labimage{j1_motor_power.png}{\RefMotorConn: Motor power input (you add). Label \MotorSupplyPosLabel\ and \MotorSupplyNegLabel.}
+
+% ============================================================
+% ASSEMBLY (LOOPS)
+% ============================================================
+\clearpage
+\section*{Assembly instructions (build it in loops)}
+Think in \textbf{loops} (closed current paths). Build and verify one loop at a time.
+
+\subsection*{Loop A: Power loop (motor current path)}
+Goal: \MotorSupplyPosLabel \arr motor \arr MOSFET \arr \MotorSupplyNegLabel.
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item Connect \textbf{\RefMotorConn \ \MotorSupplyPosLabel} to \textbf{\NodeMotorPlus}.
+  \item Connect \textbf{\NodeMotorMinus} to the MOSFET \textbf{\NodeDrain}.
+  \item Connect MOSFET \textbf{\NodeSource} to \textbf{\RefMotorConn \ \MotorSupplyNegLabel}.
+  \item \textbf{Verify (power OFF):} continuity: motor \NodeMotorMinus \barr MOSFET \NodeDrain; MOSFET \NodeSource \barr \MotorSupplyNegLabel.
+\end{enumerate}
+
+
+\subsection*{Loop B: Flyback loop (protective diode)}
+Goal: provide a safe path for inductive current when the MOSFET turns off.
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item Place \textbf{\RefDiode} across the motor terminals.
+  \item \textbf{Orientation:} \RefDiode cathode (striped end) to \NodeMotorPlus, anode to \NodeMotorMinus.
+  \item \textbf{Verify:} double-check orientation. Backwards diodes are a classic “magic smoke” speedrun.
+\end{enumerate}
+
+\subsection*{Loop C: Gate control loop (MCU to MOSFET gate)}
+Goal: drive the gate safely and keep it off by default.
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item Connect MCU PWM/GPIO pin to \textbf{\RefGateRes} (\ValGateRes), then to the MOSFET \NodeGate.
+  \item Connect \textbf{\RefPulldown} (\ValPulldown) from \NodeGate to \MotorSupplyNegLabel.
+  \item \textbf{Verify (power OFF):} \RefPulldown really goes gate \arr \MotorSupplyNegLabel\ (not gate \arr some random node).
+\end{enumerate}
+
+\subsection*{Loop D: Reference loop}
+Goal: make the MCU and motor supply share a reference (otherwise your PWM signal is meaningless).
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item Connect MCU \GNDLabel\ to \RefMotorConn\ \MotorSupplyNegLabel.
+  \item \textbf{Verify:} continuity between MCU \GNDLabel\ pin and motor supply negative.
+\end{enumerate}
+\clearpage
+
+% ============================================================
+% PROGRAMMING ASSIGNMENT
+% ============================================================
+\section*{Programming assignment (bare-metal, no CubeMX/HAL)}
+You will write firmware \textbf{without} CubeMX-generated wrappers and \textbf{without} HAL drivers.
+Use Keil uVision (“Keil”) or an equivalent toolchain, but the code must configure peripherals via
+CMSIS headers and direct register writes.
+
+\subsection*{Rules}
+\begin{itemize}[leftmargin=*, itemsep=0.2em]
+  \item No CubeMX code generation.
+  \item No HAL functions (no \code{HAL_GPIO_*}, no \code{HAL_TIM_*}, etc.).
+  \item You may use the CMSIS device header (e.g., \code{stm32l5xx.h}) for register names.
+  \item Flash using your debugger/programmer (ST-LINK/OpenOCD/etc.) or Keil.
+\end{itemize}
+
+\clearpage
+\subsection*{Tasks}
+\begin{enumerate}[leftmargin=*, itemsep=0.35em]
+  \item \textbf{Build your motor controller.} Assemble the circuit and verify all loops work.
+  \item \textbf{Make the motor pulse.} Any method is allowed (crude delay loops, manual toggling). Prove the power loop works.
+  \item \textbf{Bang-on / bang-off control (GPIO only).}
+    \begin{itemize}[nosep]
+      \item Choose a GPIO pin and drive the MOSFET gate \textbf{100\% ON} or \textbf{100\% OFF}.
+      \item When the user button is pressed: gate = ON. When released: gate = OFF.
+      \item No speed control in this step.
+    \end{itemize}
+  \item \textbf{PWM speed control (single “slow” speed).}
+    \begin{itemize}[nosep]
+      \item Configure a timer channel for PWM on a pin of your choosing.
+      \item When the button is pressed: output PWM at a slow fixed duty cycle.  Document what speed you're driving it at.
+      \item When released: duty = 0\% (motor off).
+    \end{itemize}
+  \item \textbf{3-speed controller with indicator lights.}
+    \begin{itemize}[nosep]
+      \item Implement three duty-cycle presets (slow/medium/fast).
+      \item Add a speed-selection interface (cycle, toggle-on-release, etc.). Document the behavior.
+      \item Turn on a corresponding LED for each speed setting. (The LED should show the current/next expected speed depending on your chosen UI.)
+    \end{itemize}
+\end{enumerate}
+
+\subsection*{Deliverables}
+\begin{itemize}[leftmargin=*, itemsep=0.2em]
+  \item Source code in a repo: \code{main.c} plus any support files you wrote.
+  \item A short README: pin choices, PWM frequency, duty presets, and button behavior.
+  \item Photos in \code{images/} matching the placeholders in this document.
+  \item A working board that does cool stuff!
+\end{itemize}
+
+% ============================================================
+% APPENDICES: TOOLING SETUP
+% ============================================================
+\clearpage
+\appendix
+
+\section{Keil uVision setup (addendum)}
+This appendix is a “known-good” Keil uVision setup flow for bare-metal polled I/O on an STM32L5 Nucleo.
+(You can edit device names if you are using a different board.)
+
+\subsection*{1) Create the Keil project}
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item In uVision: \textbf{Project \arr New uVision Project...} choose a folder and project name.
+  \item \textbf{Select Device:} STMicroelectronics \arr STM32L5 Series \arr \code{STM32L552ZETxQ} \arr OK.
+  \item When the \textbf{Manage Run-Time Environment} dialog opens:
+    \begin{itemize}[nosep]
+      \item Check \textbf{CMSIS \arr CORE}
+      \item Check \textbf{Device \arr Startup} (if present)
+      \item Click \textbf{Resolve} \arr OK
+    \end{itemize}
+\end{enumerate}
+
+\subsection*{2) Add the code}
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item Expand \textbf{Target 1}, right-click \textbf{Source Group 1} \arr \textbf{Add New Item to Group...}
+  \item Choose \textbf{C File (.c)} and name it \code{main.c} \arr Add.
+  \item Paste your bare-metal code into \code{main.c}.
+\end{enumerate}
+
+\subsection*{If “Device \arr Startup” is missing}
+Some STM32 pack installs don’t show Startup in the Run-Time Environment. If that happens:
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item Right-click \textbf{Source Group 1} \arr \textbf{Add Existing Files to Group}.
+  \item Add these files (search your filesystem if needed):
+    \begin{itemize}[nosep]
+      \item \code{startup_stm32l552xx.s}
+      \item \code{system_stm32l5xx.c}
+    \end{itemize}
+  \item Open \textbf{Options for Target} \arr \textbf{C/C++} tab.
+  \item In \textbf{Include Paths}, add the STM32L5 CMSIS device include directory (example path):
+\begin{verbatim}
+...\STM32Cube\Repository\STM32Cube_FW_L5_...\Drivers\CMSIS\
+Device\ST\STM32L5xx\Include
+\end{verbatim}
+  \item In \textbf{Preprocessor Symbols} add: \code{STM32L552xx}
+\end{enumerate}
+
+\subsection*{3) Configure debug + flash programming}
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item \textbf{Project \arr Options for Target} \arr \textbf{Debug} tab:
+    \begin{itemize}[nosep]
+      \item Under \textbf{Use:} select \textbf{ST-Link Debugger}.
+      \item Click \textbf{Settings...}: Port = SW, Connect = under Reset (often safest).
+    \end{itemize}
+  \item \textbf{Options for Target} \arr \textbf{Utilities} tab:
+    \begin{itemize}[nosep]
+      \item Check \textbf{Use Target Driver for Flash Programming}.
+      \item Click \textbf{Settings...} \arr Programming Algorithm:
+        \begin{itemize}[nosep]
+          \item Ensure the STM32L5 internal flash algorithm for your device is present.
+          \item If not: Add... \arr select the correct STM32L5 internal flash \arr Add \arr OK.
+        \end{itemize}
+      \item For the first program cycle, enable \textbf{Erase Full Chip}. (After that you can disable if you want.)
+    \end{itemize}
+\end{enumerate}
+
+\subsection*{4) Build, program, run}
+\begin{enumerate}[leftmargin=*, itemsep=0.25em]
+  \item Build: \textbf{Project \arr Build (F7)}.
+  \item Flash: \textbf{Flash \arr Download}, or \textbf{Debug \arr Start/Stop Debug Session} then Run.
+  \item If nothing happens, press the board RESET button once after flashing.
+\end{enumerate}
+
+
+\clearpage
+\section{Setup with “raw metal” (no Keil)}
+This appendix is for when you want to build + flash from the command line (Linux/macOS/Windows).
+
+\subsection*{A) Minimal build ingredients}
+You need:
+\begin{itemize}[leftmargin=*, itemsep=0.2em]
+  \item A compiler toolchain (Arm GNU Toolchain: \code{arm-none-eabi-gcc}).
+  \item The STM32 CMSIS device headers (for register names) and startup/system files.
+  \item A linker script for your exact MCU flash/RAM layout.
+  \item A flashing tool (STM32CubeProgrammer, OpenOCD, or stlink tools).
+\end{itemize}
+
+\subsection*{B) Folder layout (suggested)}
+\begin{verbatim}
+repo/
+  src/
+    main.c
+    system_stm32l5xx.c
+    startup_stm32l552xx.s
+  ld/
+    stm32l552.ld
+  include/
+    (CMSIS + device headers)
+  Makefile
+\end{verbatim}
+
+\subsection*{C) Build (example commands)}
+These are example commands. Your include paths and linker script will differ.
+
+\begin{verbatim}
+# Compile
+arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -O2 -ffreestanding \
+  -Iinclude -DSTM32L552xx \
+  -c src/main.c -o build/main.o
+
+arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -O2 -ffreestanding \
+  -Iinclude -DSTM32L552xx \
+  -c src/system_stm32l5xx.c -o build/system.o
+
+arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -O2 -ffreestanding \
+  -c src/startup_stm32l552xx.s -o build/startup.o
+
+# Link (using your linker script)
+arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb \
+  -T ld/stm32l552.ld \
+  -nostartfiles -Wl,--gc-sections \
+  build/startup.o build/system.o build/main.o \
+  -o build/firmware.elf
+
+\end{verbatim}
+
+\subsection*{D) Flashing From the Command Line}
+\textbf{Use OpenOCD:}
+\begin{verbatim}
+openocd -f interface/stlink.cfg -f target/stm32l5x.cfg \
+  -c "program build/firmware.elf verify reset exit"
+\end{verbatim}
+
+\end{document}
